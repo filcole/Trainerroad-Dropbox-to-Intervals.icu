@@ -114,3 +114,45 @@ def test_config_from_options(tmp_path, monkeypatch):
     c = sync.Config.load(str(opts))
     assert c.dropbox_folder == "/Apps/TrainerRoad"
     assert c.poll_interval_hours == 6.0
+
+
+class WatchDropbox:
+    def __init__(self, polls):
+        self.polls = list(polls)
+        self.cursors = 0
+
+    def latest_cursor(self, folder):
+        self.cursors += 1
+        return f"c{self.cursors}"
+
+    def longpoll(self, cursor, timeout):
+        item = self.polls.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+def test_watch_syncs_on_start_and_on_change(tmp_path, monkeypatch):
+    monkeypatch.setattr(sync.time, "sleep", lambda s: None)
+    c = cfg(tmp_path)
+    dbx = WatchDropbox([{"changes": False}, {"changes": True}, {"changes": False, "backoff": 5}])
+    calls = []
+    sync.watch(c, dbx, lambda: calls.append(1) or True, max_loops=4)
+    assert len(calls) == 2  # initial full sync + one change
+
+
+def test_watch_recovers_from_cursor_reset(tmp_path, monkeypatch):
+    monkeypatch.setattr(sync.time, "sleep", lambda s: None)
+    c = cfg(tmp_path)
+    dbx = WatchDropbox([sync.CursorReset("reset")])
+    calls = []
+    sync.watch(c, dbx, lambda: calls.append(1) or True, max_loops=3)
+    assert len(calls) == 2  # start, then full sync after reset
+
+
+def test_realtime_option_parsing(tmp_path, monkeypatch):
+    monkeypatch.setenv("REALTIME", "false")
+    opts = tmp_path / "options.json"
+    opts.write_text('{"intervals_athlete_id":"i1","intervals_api_key":"k","dropbox_app_key":"a",'
+                    '"dropbox_app_secret":"b","dropbox_refresh_token":"r"}')
+    assert sync.Config.load(str(opts)).realtime is False

@@ -1,5 +1,5 @@
 name: TrainerRoad Dropbox to intervals.icu
-version: "0.1.0"
+version: "0.2.0"
 slug: trainerroad_dropbox_intervals
 description: Uploads TrainerRoad .fit files from Dropbox to intervals.icu
 url: https://github.com/filcole/Trainerroad-Dropbox-to-Intervals.icu
@@ -18,6 +18,7 @@ options:
   dropbox_folder: /Apps/TrainerRoad
   poll_interval_hours: 6
   backfill_days: 7
+  realtime: true
   log_level: INFO
 schema:
   intervals_athlete_id: str
@@ -28,4 +29,5 @@ schema:
   dropbox_folder: str
   poll_interval_hours: float(0.25,)
   backfill_days: int(0,)
+  realtime: bool
   log_level: list(DEBUG|INFO|WARNING|ERROR)

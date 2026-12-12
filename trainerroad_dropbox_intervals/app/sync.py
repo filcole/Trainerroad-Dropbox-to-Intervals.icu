@@ -31,6 +31,9 @@ DROPBOX_TOKEN_URL = "https://api.dropboxapi.com/oauth2/token"
 DROPBOX_LIST_URL = "https://api.dropboxapi.com/2/files/list_folder"
 DROPBOX_CONTINUE_URL = "https://api.dropboxapi.com/2/files/list_folder/continue"
 DROPBOX_DOWNLOAD_URL = "https://content.dropboxapi.com/2/files/download"
+DROPBOX_LATEST_CURSOR_URL = "https://api.dropboxapi.com/2/files/list_folder/get_latest_cursor"
+DROPBOX_LONGPOLL_URL = "https://notify.dropboxapi.com/2/files/list_folder/longpoll"
+LONGPOLL_MAX_SECONDS = 480
 INTERVALS_BASE = "https://intervals.icu/api/v1"
 
 FIT_SUFFIXES = (".fit", ".fit.gz")
@@ -52,6 +55,7 @@ class Config:
     dropbox_folder: str = "/Apps/TrainerRoad"
     poll_interval_hours: float = 6.0
     backfill_days: int = 7
+    realtime: bool = True
     state_file: str = "/data/state.json"
     log_level: str = "INFO"
 
@@ -71,6 +75,7 @@ class Config:
             "dropbox_folder": "DROPBOX_FOLDER",
             "poll_interval_hours": "POLL_INTERVAL_HOURS",
             "backfill_days": "BACKFILL_DAYS",
+            "realtime": "REALTIME",
             "state_file": "STATE_FILE",
             "log_level": "LOG_LEVEL",
         }
@@ -85,6 +90,8 @@ class Config:
         cfg = cls(**{k: v for k, v in data.items() if k in cls.__dataclass_fields__})
         cfg.poll_interval_hours = float(cfg.poll_interval_hours)
         cfg.backfill_days = int(cfg.backfill_days)
+        if isinstance(cfg.realtime, str):
+            cfg.realtime = cfg.realtime.strip().lower() in ("1", "true", "yes", "on")
         folder = cfg.dropbox_folder.strip().rstrip("/")
         cfg.dropbox_folder = "" if folder in ("", "/") else (folder if folder.startswith("/") else "/" + folder)
         return cfg
@@ -150,6 +157,10 @@ class State:
 # Dropbox
 # --------------------------------------------------------------------------
 
+class CursorReset(Exception):
+    """The Dropbox cursor is no longer valid; get a new one."""
+
+
 class Dropbox:
     def __init__(self, app_key: str, app_secret: str, refresh_token: str,
                  session: requests.Session | None = None):
@@ -194,6 +205,29 @@ class Dropbox:
             body = r.json()
             entries.extend(body.get("entries", []))
         return [e for e in entries if e.get(".tag") == "file"]
+
+    def latest_cursor(self, folder: str) -> str:
+        r = self.http.post(DROPBOX_LATEST_CURSOR_URL, headers=self._headers(), json={
+            "path": folder, "recursive": True,
+        }, timeout=TIMEOUT)
+        if r.status_code != 200:
+            raise RuntimeError(f"Dropbox get_latest_cursor failed: {r.status_code} {r.text}")
+        return r.json()["cursor"]
+
+    def longpoll(self, cursor: str, timeout: int) -> dict[str, Any]:
+        """Block until the folder changes or timeout (30-480s). No auth needed.
+
+        Returns {"changes": bool, "backoff": int?}. Raises CursorReset if the
+        cursor has expired.
+        """
+        timeout = max(30, min(LONGPOLL_MAX_SECONDS, int(timeout)))
+        r = self.http.post(DROPBOX_LONGPOLL_URL, json={"cursor": cursor, "timeout": timeout},
+                           timeout=timeout + 90)
+        if r.status_code == 409 and "reset" in r.text:
+            raise CursorReset(r.text)
+        if r.status_code != 200:
+            raise RuntimeError(f"Dropbox longpoll failed: {r.status_code} {r.text}")
+        return r.json()
 
     def download(self, file_id: str) -> bytes:
         headers = self._headers()
@@ -333,19 +367,65 @@ def main(argv: Iterable[str] | None = None) -> int:
     dropbox = Dropbox(cfg.dropbox_app_key, cfg.dropbox_app_secret, cfg.dropbox_refresh_token)
     intervals = Intervals(cfg.intervals_athlete_id, cfg.intervals_api_key)
 
-    while True:
-        state = State(cfg.state_file)
+    def run_sync() -> bool:
         try:
-            sync_once(cfg, dropbox, intervals, state, dry_run=args.dry_run)
+            sync_once(cfg, dropbox, intervals, State(cfg.state_file), dry_run=args.dry_run)
+            return True
         except Exception:
-            log.exception("Sync pass failed; will retry next interval")
-            if args.once or args.dry_run:
-                return 1
-        if args.once or args.dry_run:
-            return 0
-        log.info("Sleeping %.1f hours", cfg.poll_interval_hours)
-        time.sleep(cfg.poll_interval_hours * 3600)
+            log.exception("Sync pass failed; will retry")
+            return False
 
+    if args.once or args.dry_run:
+        return 0 if run_sync() else 1
+
+    if cfg.realtime:
+        watch(cfg, dropbox, run_sync)
+    else:
+        while True:
+            run_sync()
+            log.info("Sleeping %.1f hours", cfg.poll_interval_hours)
+            time.sleep(cfg.poll_interval_hours * 3600)
+    return 0
+
+
+def watch(cfg: Config, dropbox: Dropbox, run_sync, settle_seconds: int = 10,
+          max_loops: int | None = None) -> None:
+    """Sync whenever Dropbox reports a change, plus a full sync every poll interval.
+
+    Uses Dropbox long-polling, so no inbound connection or public URL is needed.
+    The cursor is taken *before* each sync so changes made during a sync are
+    picked up on the next round.
+    """
+    interval = cfg.poll_interval_hours * 3600
+    cursor: str | None = None
+    next_full = 0.0  # sync immediately on start
+    loops = 0
+    log.info("Watching Dropbox for changes (full sync every %.1f hours)", cfg.poll_interval_hours)
+    while max_loops is None or loops < max_loops:
+        loops += 1
+        try:
+            if time.time() >= next_full:
+                cursor = dropbox.latest_cursor(cfg.dropbox_folder)
+                run_sync()
+                next_full = time.time() + interval
+                continue
+            if cursor is None:
+                cursor = dropbox.latest_cursor(cfg.dropbox_folder)
+            res = dropbox.longpoll(cursor, int(next_full - time.time()))
+            if res.get("changes"):
+                log.info("Dropbox change detected; syncing in %ds", settle_seconds)
+                time.sleep(settle_seconds)
+                cursor = dropbox.latest_cursor(cfg.dropbox_folder)
+                run_sync()
+            if res.get("backoff"):
+                time.sleep(int(res["backoff"]))
+        except CursorReset:
+            log.warning("Dropbox cursor expired; doing a full sync")
+            cursor, next_full = None, 0.0
+        except Exception:
+            log.exception("Watch loop error; retrying in 60s")
+            cursor = None
+            time.sleep(60)
 
 if __name__ == "__main__":
     sys.exit(main())

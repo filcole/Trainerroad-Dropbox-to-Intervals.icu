@@ -11,14 +11,15 @@ response is logged so you can see what happened.
 
 ## How it works
 
-- Lists the Dropbox folder (recursively) every `poll_interval_hours`.
+- Watches the Dropbox folder with Dropbox's long-poll API and syncs within
+  seconds of a new file (`realtime: true`, the default). No public URL,
+  port forwarding or webhook is needed: the add-on makes outbound calls only.
+- Also does a full sync of the folder every `poll_interval_hours` as a safety net.
 - Keeps state in `/data/state.json` keyed by Dropbox file id and content hash,
   so a ride is never uploaded twice, even across restarts.
 - On the first run it uploads only files from the last `backfill_days` (7) and
   marks older ones as skipped.
 - A failed upload is retried on later passes, up to 5 attempts.
-- `sync_once()` does one pass, so a Dropbox webhook can call it later instead
-  of polling.
 
 ## Dropbox app setup
 
@@ -55,6 +56,7 @@ response is logged so you can see what happened.
 | `dropbox_folder` | `/Apps/TrainerRoad` | folder TrainerRoad writes to |
 | `poll_interval_hours` | `6` | |
 | `backfill_days` | `7` | first run only |
+| `realtime` | `true` | watch Dropbox for changes; `false` = poll only |
 | `log_level` | `INFO` | |
 
 ### Alternative: local install
