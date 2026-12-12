@@ -40,7 +40,7 @@ response is logged so you can see what happened.
 
 1. **Settings → Add-ons → Add-on store → ⋮ → Repositories**, add
    `https://github.com/filcole/Trainerroad-Dropbox-to-Intervals.icu`.
-   (While the repo is private, HA can't read it; see below.)
+
 2. Install **TrainerRoad Dropbox to intervals.icu**.
 3. On the **Configuration** tab fill in the options, then **Start**.
 4. Watch the **Log** tab for the first sync.
@@ -57,10 +57,10 @@ response is logged so you can see what happened.
 | `backfill_days` | `7` | first run only |
 | `log_level` | `INFO` | |
 
-### Private repository
+### Alternative: local install
 
-The HA add-on store can only read public Git repositories. To keep the repo
-private, install it as a local add-on: with the **Samba share** add-on running,
+If you fork this as a private repo, the HA add-on store cannot read it. Instead
+install it as a local add-on: with the **Samba share** add-on running,
 open the `addons` share (e.g. `\\homeassistant.local\addons`) and copy the
 `trainerroad_dropbox_intervals` folder into it. (The Terminal & SSH add-on does
 not map `/addons`, so use Samba.) Then in the add-on store use
